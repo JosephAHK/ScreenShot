@@ -8,13 +8,13 @@ final class OverlayWindow: NSWindow {
     override var acceptsFirstResponder: Bool { true }
 }
 
-enum AnnotationTool: String { case pointer, arrow, rectangle, focusBlur }
+enum AnnotationTool: String { case pointer, arrow, rectangle, focusBlur, censor }
 
 extension AnnotationTool {
     var isDrawingTool: Bool {
         switch self {
         case .pointer: return false
-        case .arrow, .rectangle, .focusBlur: return true
+        case .arrow, .rectangle, .focusBlur, .censor: return true
         }
     }
 
@@ -24,12 +24,13 @@ extension AnnotationTool {
         case .arrow: return .arrow
         case .rectangle: return .rectangle
         case .focusBlur: return .focusBlur
+        case .censor: return .censor
         }
     }
 }
 
 struct Annotation {
-    enum Kind { case arrow, rectangle, focusBlur }
+    enum Kind { case arrow, rectangle, focusBlur, censor }
     let kind: Kind
     /// Local view coords (Y-up), relative to the SelectionView the annotation lives in.
     var start: CGPoint
@@ -47,6 +48,12 @@ struct Annotation {
 private enum FocusDimStyle {
     /// Opacity of the black overlay applied outside the focus rectangle.
     static let dimOpacity: CGFloat = 0.48
+}
+
+/// Censor boxes are solid, fully opaque fills — the pixels underneath are
+/// replaced, not blurred, so redacted content can't be recovered.
+private enum CensorStyle {
+    static let fill = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
 }
 
 private enum AnnotationStrokeStyle {
@@ -367,8 +374,27 @@ final class SelectionOverlayController {
                     ]
                 )
                 // #endregion
+                // Black out censored regions first so redacted text never reaches the clipboard.
+                let censorRects = prepared.annotationsInSelectionSpace
+                    .filter { $0.kind == .censor }
+                    .map(\.rect)
+                var ocrImage = cgImage
+                if !censorRects.isEmpty {
+                    guard let censored = self.applyCensor(
+                        to: cgImage,
+                        rectsPoints: censorRects,
+                        selectionSizePoints: prepared.captureRect.size
+                    ) else {
+                        // Fail closed: never OCR an image we couldn't redact.
+                        NSLog("ScreenShot: OCR aborted; censor pass failed")
+                        NSSound.beep()
+                        self.finishCaptureSession()
+                        return
+                    }
+                    ocrImage = censored
+                }
                 let text = try await Task.detached(priority: .userInitiated) {
-                    try OCRService.recognizeText(in: cgImage)
+                    try OCRService.recognizeText(in: ocrImage)
                 }.value
                 guard !text.isEmpty else {
                     NSLog("ScreenShot: OCR found no text in \(cgImage.width)x\(cgImage.height) image")
@@ -539,8 +565,9 @@ final class SelectionOverlayController {
         selectionSizePoints: CGSize,
         annotations: [Annotation]
     ) -> NSBitmapImageRep {
-        let strokeAnnotations = annotations.filter { $0.kind != .focusBlur }
+        let strokeAnnotations = annotations.filter { $0.kind == .arrow || $0.kind == .rectangle }
         let focusBlurAnnotations = annotations.filter { $0.kind == .focusBlur }
+        let censorAnnotations = annotations.filter { $0.kind == .censor }
 
         var workingImage = cgImage
         for ann in focusBlurAnnotations {
@@ -552,8 +579,16 @@ final class SelectionOverlayController {
                 workingImage = updated
             }
         }
+        if !censorAnnotations.isEmpty,
+           let updated = applyCensor(
+               to: workingImage,
+               rectsPoints: censorAnnotations.map(\.rect),
+               selectionSizePoints: selectionSizePoints
+           ) {
+            workingImage = updated
+        }
 
-        if strokeAnnotations.isEmpty, focusBlurAnnotations.isEmpty {
+        if strokeAnnotations.isEmpty, focusBlurAnnotations.isEmpty, censorAnnotations.isEmpty {
             return NSBitmapImageRep(cgImage: cgImage)
         }
 
@@ -582,7 +617,7 @@ final class SelectionOverlayController {
             guard let result = ctx.makeImage() else {
                 return NSBitmapImageRep(cgImage: workingImage)
             }
-            NSLog("ScreenShot: composited \(focusBlurAnnotations.count) focus dim(s) into \(pxW)x\(pxH)")
+            NSLog("ScreenShot: composited \(focusBlurAnnotations.count) focus dim(s), \(censorAnnotations.count) censor(s) into \(pxW)x\(pxH)")
             return NSBitmapImageRep(cgImage: result)
         }
 
@@ -605,6 +640,44 @@ final class SelectionOverlayController {
         }
         NSLog("ScreenShot: composited \(annotations.count) annotation(s) into \(pxW)x\(pxH)")
         return NSBitmapImageRep(cgImage: result)
+    }
+
+    private func applyCensor(
+        to image: CGImage,
+        rectsPoints: [CGRect],
+        selectionSizePoints: CGSize
+    ) -> CGImage? {
+        let pxW = image.width
+        let pxH = image.height
+        let scaleX = CGFloat(pxW) / selectionSizePoints.width
+        let scaleY = CGFloat(pxH) / selectionSizePoints.height
+
+        let colorSpace = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo: UInt32 = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        ctx.setShouldAntialias(false)
+        ctx.setFillColor(CensorStyle.fill)
+        for r in rectsPoints {
+            // Round outward so no partially-covered edge pixel leaks content.
+            let px = CGRect(
+                x: r.origin.x * scaleX,
+                y: r.origin.y * scaleY,
+                width: r.width * scaleX,
+                height: r.height * scaleY
+            ).integral
+            ctx.fill(px)
+        }
+        return ctx.makeImage()
     }
 
     private func applyFocusDim(
@@ -691,7 +764,7 @@ final class SelectionOverlayController {
             head.line(to: NSPoint(x: baseX - perpX * halfW, y: baseY - perpY * halfW))
             head.close()
             head.fill()
-        case .focusBlur:
+        case .focusBlur, .censor:
             break
         }
     }
@@ -896,6 +969,9 @@ final class SelectionView: NSView {
         switch a.kind {
         case .focusBlur:
             drawFocusBlurPreview(ctx: ctx, selection: selection, focus: a.rect)
+        case .censor:
+            ctx.setFillColor(CensorStyle.fill)
+            ctx.fill(a.rect)
         case .rectangle, .arrow:
             drawStrokeAnnotation(a)
         }
@@ -941,7 +1017,7 @@ final class SelectionView: NSView {
             head.line(to: NSPoint(x: baseX - perpX * halfW, y: baseY - perpY * halfW))
             head.close()
             head.fill()
-        case .focusBlur:
+        case .focusBlur, .censor:
             break
         }
     }
@@ -968,7 +1044,7 @@ final class SelectionView: NSView {
         switch ann.kind {
         case .arrow:
             return [(.arrowStart, ann.start), (.arrowEnd, ann.end)]
-        case .rectangle, .focusBlur:
+        case .rectangle, .focusBlur, .censor:
             let r = ann.rect
             return [
                 (.rectCorner(0), CGPoint(x: r.minX, y: r.minY)),
@@ -1019,7 +1095,7 @@ final class SelectionView: NSView {
 
     private func hitTestAnnotation(_ ann: Annotation, at p: CGPoint) -> Bool {
         switch ann.kind {
-        case .rectangle, .focusBlur:
+        case .rectangle, .focusBlur, .censor:
             return ann.rect.insetBy(dx: -6, dy: -6).contains(p)
         case .arrow:
             return distanceToSegment(p, ann.start, ann.end) <= 10
@@ -1076,7 +1152,7 @@ final class SelectionView: NSView {
 
     private func annotationBounds(_ ann: Annotation) -> CGRect {
         switch ann.kind {
-        case .rectangle, .focusBlur:
+        case .rectangle, .focusBlur, .censor:
             return ann.rect
         case .arrow:
             let pad: CGFloat = 22
@@ -1365,7 +1441,7 @@ final class SelectionView: NSView {
                     shouldAdd = false
                 case .arrow:
                     shouldAdd = sqrt(dx * dx + dy * dy) >= 3
-                case .rectangle, .focusBlur:
+                case .rectangle, .focusBlur, .censor:
                     shouldAdd = abs(dx) >= 8 && abs(dy) >= 8
                 }
                 if shouldAdd {
@@ -1631,6 +1707,12 @@ final class SelectionView: NSView {
                 refreshCursorRects()
                 needsDisplay = true
                 return
+            case "x":
+                toolbarState.tool = .censor
+                selectedAnnotationIndex = nil
+                refreshCursorRects()
+                needsDisplay = true
+                return
             default:
                 break
             }
@@ -1662,6 +1744,9 @@ private struct AnnotationToolbar: View {
                 }
                 ToolButton(systemName: "viewfinder", help: "Focus dim (F)", isOn: state.tool == .focusBlur) {
                     state.tool = state.tool == .focusBlur ? nil : .focusBlur
+                }
+                ToolButton(systemName: "eye.slash.fill", help: "Censor (X)", isOn: state.tool == .censor) {
+                    state.tool = state.tool == .censor ? nil : .censor
                 }
                 ToolButton(
                     systemName: "arrow.uturn.backward",

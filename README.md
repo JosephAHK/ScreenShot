@@ -31,6 +31,7 @@ Grab the latest build from **[Releases](../../releases/latest)**:
   - Arrow (A)
   - Rectangle (R)
   - Focus dim (F): darkens everything except the area you drag
+  - Censor (X): drag a solid black box over anything sensitive. The pixels are replaced, not blurred, so it can't be undone from the saved image
   - Undo (⌘Z / Ctrl+Z)
 - **Copy text (OCR)** from the selected region, using Apple Vision on macOS and `Windows.Media.Ocr` on Windows. Everything runs on-device.
 - **Timed capture:** a 5-second countdown with the live screen visible so you can open menus or hover states first.
@@ -49,7 +50,7 @@ Grab the latest build from **[Releases](../../releases/latest)**:
 | **F4** (also ⌃P / ⌘P on Mac, Ctrl+P on Windows) | Start a region capture |
 | Drag | Select the region |
 | **Enter** / **⌘C** / **Ctrl+C** | Copy + save |
-| **V / A / R / F** | Select / Arrow / Rectangle / Focus-dim tool |
+| **V / A / R / F / X** | Select / Arrow / Rectangle / Focus-dim / Censor tool |
 | **⌘Z** / **Ctrl+Z** | Undo the last annotation |
 | **Delete** | Remove the selected annotation |
 | **Esc** | Cancel (or cancel the countdown) |

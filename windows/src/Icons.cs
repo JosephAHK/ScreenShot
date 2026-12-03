@@ -8,7 +8,7 @@ internal static class Icons
 {
     public enum Glyph
     {
-        Pointer, Arrow, Rectangle, Focus, Undo, Copy, Timer, CopyText,
+        Pointer, Arrow, Rectangle, Focus, Censor, Undo, Copy, Timer, CopyText,
         Camera, Folder, Trash, Check, Photo
     }
 
@@ -50,6 +50,13 @@ internal static class Icons
             case Glyph.Focus:
                 DrawBrackets(g, pen, 1.5f, 1.5f, 13, 13, 4);
                 g.FillEllipse(brush, 6, 6, 4, 4);
+                break;
+            case Glyph.Censor:
+                // Solid redaction bar with a hint of text lines peeking out.
+                using (var bar = RoundRect(new RectangleF(1.5f, 5.5f, 13, 5), 1f))
+                    g.FillPath(brush, bar);
+                g.DrawLine(pen, 2.5f, 2.8f, 10, 2.8f);
+                g.DrawLine(pen, 2.5f, 13.2f, 12, 13.2f);
                 break;
             case Glyph.Undo:
             {

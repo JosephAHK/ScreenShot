@@ -17,7 +17,7 @@ internal sealed class OverlayForm : Form
 
     private enum ToolbarButton
     {
-        None = -1, Pointer, Arrow, Rectangle, Focus, Undo, Copy, Timer, CopyText
+        None = -1, Pointer, Arrow, Rectangle, Focus, Censor, Undo, Copy, Timer, CopyText
     }
 
     private static readonly (ToolbarButton Button, Icons.Glyph Glyph, string Tip)[] ToolbarItems =
@@ -26,6 +26,7 @@ internal sealed class OverlayForm : Form
         (ToolbarButton.Arrow, Icons.Glyph.Arrow, "Arrow (A)"),
         (ToolbarButton.Rectangle, Icons.Glyph.Rectangle, "Rectangle (R)"),
         (ToolbarButton.Focus, Icons.Glyph.Focus, "Focus dim (F)"),
+        (ToolbarButton.Censor, Icons.Glyph.Censor, "Censor (X)"),
         (ToolbarButton.Undo, Icons.Glyph.Undo, "Undo (Ctrl+Z)"),
         (ToolbarButton.Copy, Icons.Glyph.Copy, "Copy (Ctrl+C / Enter)"),
         (ToolbarButton.Timer, Icons.Glyph.Timer, "Timed capture (5s)"),
@@ -183,6 +184,11 @@ internal sealed class OverlayForm : Form
 
     public Bitmap CropFrozen(Rectangle localRect) =>
         _frozen.Clone(localRect, PixelFormat.Format32bppArgb);
+
+    /// <summary>Crop for OCR: censor boxes are burned in so redacted text is never recognised.</summary>
+    public Bitmap CropFrozenForOcr(Rectangle localRect) =>
+        AnnotationRenderer.Composite(_frozen, localRect,
+            _annotations.Where(a => a.Kind == AnnotationKind.Censor), Scale, sourceIsCropped: false);
 
     public Bitmap CompositeFromFrozen() =>
         AnnotationRenderer.Composite(_frozen, _selection!.Value, _annotations, Scale, sourceIsCropped: false);
@@ -353,6 +359,7 @@ internal sealed class OverlayForm : Form
         ToolbarButton.Arrow => _tool == AnnotationTool.Arrow,
         ToolbarButton.Rectangle => _tool == AnnotationTool.Rectangle,
         ToolbarButton.Focus => _tool == AnnotationTool.FocusDim,
+        ToolbarButton.Censor => _tool == AnnotationTool.Censor,
         _ => false
     };
 
@@ -379,7 +386,7 @@ internal sealed class OverlayForm : Form
 
         int bw = (int)(30 * Scale), bh = (int)(26 * Scale);
         int gap = (int)(4 * Scale), padX = (int)(8 * Scale), padY = (int)(6 * Scale), groupGap = (int)(8 * Scale);
-        int g1 = padX * 2 + bw * 5 + gap * 4;
+        int g1 = padX * 2 + bw * 6 + gap * 5;
         int g2 = padX * 2 + bw * 3 + gap * 2;
         int totalW = g1 + groupGap + g2;
         int totalH = bh + padY * 2;
@@ -399,7 +406,7 @@ internal sealed class OverlayForm : Form
         int bx = x + padX;
         for (int i = 0; i < ToolbarItems.Length; i++)
         {
-            if (i == 5) bx += padX + groupGap + padX - gap;
+            if (ToolbarItems[i].Button == ToolbarButton.Copy) bx += padX + groupGap + padX - gap;
             _buttonRects[ToolbarItems[i].Button] = new Rectangle(bx, y + padY, bw, bh);
             bx += bw + gap;
         }
@@ -424,6 +431,7 @@ internal sealed class OverlayForm : Form
             case ToolbarButton.Arrow: ToggleTool(AnnotationTool.Arrow); break;
             case ToolbarButton.Rectangle: ToggleTool(AnnotationTool.Rectangle); break;
             case ToolbarButton.Focus: ToggleTool(AnnotationTool.FocusDim); break;
+            case ToolbarButton.Censor: ToggleTool(AnnotationTool.Censor); break;
             case ToolbarButton.Undo: UndoLastAnnotation(); break;
             case ToolbarButton.Copy: CommitCopy(); break;
             case ToolbarButton.Timer: CommitTimedCopy(); break;
@@ -673,6 +681,7 @@ internal sealed class OverlayForm : Form
     {
         AnnotationTool.Arrow => AnnotationKind.Arrow,
         AnnotationTool.Rectangle => AnnotationKind.Rectangle,
+        AnnotationTool.Censor => AnnotationKind.Censor,
         _ => AnnotationKind.FocusDim
     };
 
@@ -887,6 +896,7 @@ internal sealed class OverlayForm : Form
                 case Keys.A: SetTool(AnnotationTool.Arrow); return true;
                 case Keys.R: SetTool(AnnotationTool.Rectangle); return true;
                 case Keys.F: SetTool(AnnotationTool.FocusDim); return true;
+                case Keys.X: SetTool(AnnotationTool.Censor); return true;
             }
         }
         return base.ProcessCmdKey(ref msg, keyData);

@@ -3,9 +3,9 @@ using System.Drawing.Imaging;
 
 namespace ScreenShot;
 
-internal enum AnnotationTool { Pointer, Arrow, Rectangle, FocusDim }
+internal enum AnnotationTool { Pointer, Arrow, Rectangle, FocusDim, Censor }
 
-internal enum AnnotationKind { Arrow, Rectangle, FocusDim }
+internal enum AnnotationKind { Arrow, Rectangle, FocusDim, Censor }
 
 internal sealed class Annotation
 {
@@ -41,7 +41,7 @@ internal static class AnnotationRenderer
 
     /// <summary>
     /// Focus dims first (each darkens everything in <paramref name="clip"/> outside its rect),
-    /// then strokes on top — same order as the macOS compositor.
+    /// then opaque censor boxes, then strokes on top — same order as the macOS compositor.
     /// </summary>
     public static void DrawAll(Graphics g, IEnumerable<Annotation> annotations, RectangleF clip, float scale, bool preview)
     {
@@ -65,7 +65,25 @@ internal static class AnnotationRenderer
             }
         }
 
-        foreach (var a in list.Where(a => a.Kind != AnnotationKind.FocusDim))
+        // Censor boxes are solid, fully opaque, non-antialiased fills: the pixels underneath
+        // are replaced (not blurred), and edges round outward so nothing leaks.
+        var censors = list.Where(a => a.Kind == AnnotationKind.Censor).ToList();
+        if (censors.Count > 0)
+        {
+            var mode = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.None;
+            using var cb = new SolidBrush(Color.Black);
+            foreach (var a in censors)
+            {
+                var r = a.Rect;
+                g.FillRectangle(cb, Rectangle.FromLTRB(
+                    (int)MathF.Floor(r.Left), (int)MathF.Floor(r.Top),
+                    (int)MathF.Ceiling(r.Right), (int)MathF.Ceiling(r.Bottom)));
+            }
+            g.SmoothingMode = mode;
+        }
+
+        foreach (var a in list.Where(a => a.Kind is AnnotationKind.Arrow or AnnotationKind.Rectangle))
             DrawStroke(g, a, scale);
 
         g.Restore(state);
