@@ -163,7 +163,7 @@ internal sealed class OverlayController
         if (sel.Width < 4 || sel.Height < 4) { Sounds.Beep(); return; }
         _captureInProgress = true;
 
-        Bitmap crop = form.CropFrozen(sel);
+        Bitmap crop = form.CropFrozenForOcr(sel);
         Dismiss();
         try
         {
